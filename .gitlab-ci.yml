@@ -1,0 +1,80 @@
+image: python:3.11
+
+stages:
+  - lint
+  - test
+  - build
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+cache:
+  paths:
+    - .cache/pip
+    - .venv/
+
+.install-deps:
+  before_script:
+    - python -V
+    - pip install --upgrade pip
+    # Install runtime deps if present; ignore if file missing
+    - if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+lint:
+  stage: lint
+  extends: .install-deps
+  script:
+    - pip install ruff
+    - ruff version
+    - ruff check app/
+  allow_failure: false
+
+test:
+  stage: test
+  extends: .install-deps
+  script:
+    - export PYTHONPATH="${CI_PROJECT_DIR}:${PYTHONPATH}"
+    - pytest --maxfail=1 --disable-warnings -q --junitxml=junit.xml --cov=app --cov-report=xml:coverage.xml --cov-fail-under=50
+  artifacts:
+    when: always
+    paths:
+      - junit.xml
+      - coverage.xml
+    reports:
+      junit: junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    expire_in: 1 week
+
+build:
+  stage: build
+  image: docker:24.0.9
+  services:
+    - name: docker:24.0.9-dind
+      command: ["--mtu=1460"]
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_DRIVER: overlay2
+  before_script:
+    - echo "$CI_JOB_TOKEN" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - export IMAGE_TAG="$CI_REGISTRY_IMAGE:${CI_COMMIT_SHORT_SHA}"
+    - docker build -t "$IMAGE_TAG" -f Dockerfile .
+    - docker push "$IMAGE_TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "main" ]; then
+        docker tag "$IMAGE_TAG" "$CI_REGISTRY_IMAGE:latest"
+        docker push "$CI_REGISTRY_IMAGE:latest"
+      fi
+  artifacts:
+    expire_in: 1 week
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: on_success
+    - when: never
+
+
